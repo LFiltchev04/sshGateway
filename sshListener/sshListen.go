@@ -1,3 +1,4 @@
+//listens for ssh, sets up key and handles connections
 package sshlistener
 
 
@@ -12,10 +13,17 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"sshGateway/config"
+	r "sshGateway/internalRouter/adressResolver"
+	kubImpl "sshGateway/internalRouter/kubernetesImpl"
+
 )
 
 
-func StartListener(port int) {
+func StartListener(port int, kc *kubImpl.KubContext) {
+	if kc == nil || kc.ClientSet == nil {
+		log.Fatal("Kubernetes client is not initialized")
+	}
+	GlobalResolver = *r.NewKubernetesResolver(kc.ClientSet)
 	
 	keyContent, err := config.Gconfig.GetSSHKey()
 	if err != nil {
@@ -42,28 +50,30 @@ func StartListener(port int) {
 			continue
 		}
 
-		go func() {
+		go func(cn net.Conn) {
 			var conf ssh.ServerConfig
 			conf.PasswordCallback = AuthCb
 			conf.NoClientAuth = false
 			conf.AddHostKey(key)
 			
-			_, chans, reqs, err := ssh.NewServerConn(conn, &conf)
+			sshConn, chans, reqs, err := ssh.NewServerConn(cn, &conf)
 			if err != nil {
 				log.Printf("Failed to handshake: %v", err)
 				return
 			}
 
-			for rq := range reqs {
-				log.Printf("Request type: %v", rq.Type)
-				
-				log.Printf("Request: %v", rq)
+			reqRes := sshConn.Permissions.ExtraData["user"]
+			val, ok := reqRes.(r.RequestedResource)
+			
+			if !ok {
+				return
 			}
-			go ssh.DiscardRequests(reqs)
 
-			for newChannel := range chans {
-				newChannel.Reject(ssh.Prohibited, "No channels are allowed")
-			}
-		}()
+			val.Resolver = &GlobalResolver
+			HandleInputChannel(sshConn, reqs, chans, val)
+
+			
+
+		}(conn)
 	}
 }

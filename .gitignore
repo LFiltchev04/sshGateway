@@ -2,3 +2,8 @@ go.mod
 go.sum
 server_id*
 .vscode
+main*
+__debug*
+kubeconfig
+*.dockerfile
+telepresence*
